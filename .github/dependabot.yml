@@ -1,6 +1,6 @@
 version: 2
 updates:
-  # Frontend npm dependencies (Svelte, Vite, PWA, Capacitor, vitest)
+  # Frontend npm dependencies (Svelte, Vite, PWA, vitest)
   - package-ecosystem: npm
     directory: /frontend
     schedule:
@@ -19,13 +19,11 @@ updates:
           - "@sveltejs/*"
           - "svelte*"
           - "vite-plugin-pwa"
-      capacitor:
-        patterns:
-          - "@capacitor/*"
       test-tooling:
         patterns:
           - "vitest"
           - "jsdom"
+          - "@playwright/test"
 
   # GitHub Actions themselves
   - package-ecosystem: github-actions

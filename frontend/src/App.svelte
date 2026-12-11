@@ -1,7 +1,6 @@
 <script>
   import { onMount } from 'svelte';
   import IntroPage from './lib/IntroPage.svelte';
-  import { StatusBar, Style } from '@capacitor/status-bar';
   import { getBooks, getBook, getChapterData, getCrossRefsForChapter } from './lib/bibleData.js';
 
   let books = [];
@@ -40,12 +39,6 @@
   $: sheetTop = sheetStack.length ? sheetStack[sheetStack.length - 1] : null;
 
   onMount(async () => {
-    try {
-      await StatusBar.setBackgroundColor({ color: '#2c3e50' });
-      await StatusBar.setStyle({ style: Style.Dark });
-    } catch (e) {
-      // Only native platforms have the status bar plugin
-    }
     await loadBooks();
     restoreFromURL();
     // Support the browser/system back button: when the URL hash changes
