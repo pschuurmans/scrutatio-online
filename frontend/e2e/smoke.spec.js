@@ -145,11 +145,30 @@ test('deep link opent het hoofdstuk uit de URL', async ({ page }) => {
   await expect(page.locator('#verse-3')).toBeVisible()
 })
 
-// Bekende bug (nog niet gefixt): bij een deep link naar een vers opent het
-// juiste hoofdstuk, maar het vers wordt niet gemarkeerd/gescrold — selectChapter
-// zet selectedVerse weer op null. Zodra dat is opgelost kan dit een echte test
-// worden (`test.fixme` -> `test`).
-test.fixme('deep link markeert ook het vers zelf', async ({ page }) => {
+// Deep link: het juiste hoofdstuk opent én het vers zelf wordt gemarkeerd en in
+// beeld gebracht (kruimelpad-logica zet de locatie in één keer neer).
+test('deep link markeert ook het vers zelf', async ({ page }) => {
   await page.goto('/#genesis/2/3')
+  await expect(page.locator('.chapter-header h2')).toHaveText('Genesis - Hoofdstuk 2')
   await expect(page.locator('#verse-3')).toHaveClass(/highlighted/)
+  await expect(page.locator('.trail-crumb')).toHaveCount(1)
+  await expect(page.locator('.trail-crumb')).toHaveText('Genesis 2:3')
 })
+
+// De terug-veeg/knop van het systeem hoort hetzelfde te doen als de terug-knop
+// in het kruimelpad: één stap terug, en het pad blijft kloppen met het scherm.
+test('systeem-terug gaat één stap terug en houdt het pad in lijn', async ({ page }) => {
+  await startReading(page)
+  await openVerse(page, 1)
+  await sheet(page).locator('.refrow', { hasText: 'Kolossenzen 1:15' }).first().click()
+  await expect(page).toHaveURL(/#kolossenzen\/1\/15$/)
+  await expect(page.locator('.trail-crumb')).toHaveCount(2)
+
+  await page.goBack()
+
+  await expect(page).toHaveURL(/#genesis\/1\/1$/)
+  await expect(page.locator('.trail-crumb')).toHaveCount(1)
+  await expect(page.locator('.trail-crumb')).toHaveText('Genesis 1:1')
+  await expect(page.locator('#verse-1')).toHaveClass(/highlighted/)
+})
+
