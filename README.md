@@ -67,6 +67,21 @@ npm install          # eerste keer alleen
 npm run dev          # dev-server op http://localhost:5173
 ```
 
+## End-to-end test
+
+```bash
+cd frontend
+npx playwright install chromium   # eenmalig: browser downloaden
+npm run test:e2e                  # bouwt de app, serveert dist/ en test in Chromium
+```
+
+De test (`e2e/smoke.spec.js`, Playwright) draait tegen de echte productie-build
+met de echte data, in een desktop- én telefoonviewport, en dekt de kernloop:
+vers aantikken -> kruisverwijzingen -> naar een verwant vers -> terug via het
+navigatiepad, plus de scrutatio-sessie en een deep link. De test faalt ook op
+console-fouten, uncaught exceptions en HTTP >= 400, dus een ontbrekend
+databestand of een gesloopte navigatie wordt meteen zichtbaar.
+
 ## Productie-build
 
 ```bash
@@ -116,7 +131,8 @@ test- en CI-laag:
     verzen in bereik, elke kruisverwijzing heeft een geldige Engelse→Nederlandse
     mapping). Vangt beschadigde of onvolledige data-updates.
 - **CI** (`.github/workflows/ci.yml`) — draait `npm ci`, `npm run test` en
-  `npm run build` op elke **PR** en op pushes naar `main`. Een gebroken
+  `npm run build` op elke **PR** en op pushes naar `main`, plus de
+  Playwright-e2e-smoketest (`e2e/smoke.spec.js`) in de job `e2e`. Een gebroken
   dependency-update wordt hier rood en kan niet mergen.
 - **Dependabot** (`.github/dependabot.yml`) — opent wekelijks PR's voor
   npm-pakketten en GitHub Actions. De CI-check bepaalt of ze veilig zijn.
