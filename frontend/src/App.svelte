@@ -1,8 +1,9 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, afterUpdate, tick } from 'svelte';
   import IntroPage from './lib/IntroPage.svelte';
   import { StatusBar, Style } from '@capacitor/status-bar';
   import { getBooks, getBook, getChapterData, getCrossRefsForChapter } from './lib/bibleData.js';
+  import { MAX_TRAIL, makeEntry, pushEntry, truncateTo, displayItems, hashFor, parseHash } from './lib/navTrail.js';
 
   let books = [];
   let selectedBook = null;
@@ -13,129 +14,194 @@
   let loading = false;
   let error = null;
 
-  // ----- Bottom sheet (drill stack) -----
+  // ----- Bottom sheet: kruisverwijzingen van één vers -----
   let showSheet = false;
-  let sheetStack = []; // entries: {bookId, chapter, verse, text, refs}
+  let sheetEntry = null; // {bookId, chapter, verse, text, refs}
   let loadingSheet = false;
 
-  // ----- Persistent navigation trail (breadcrumb + back) -----
-  // Survives sheet close so you can always step back through your flow:
-  // e.g. Genesis 1:1 › Johannes 1:1 › 1 Korintiërs 15:7
-  let navStack = []; // entries: {bookId, chapter, verse, label}
+  // ----- Kruimelpad -----
+  // Eén bron van waarheid voor "waar ben ik geweest": de laatste entry is
+  // altijd de huidige plek. Elke gebruikersnavigatie loopt via goTo(), zodat
+  // pad, URL en scherm niet uit elkaar kunnen lopen.
+  let navStack = [];
+  let trailTrimmed = false;
+  let navReady = false;
+  let trailCrumbsEl = null;
+  let lastPopstateAt = 0;
 
   // ----- Scrutatio-sessie (aangeraakte verzen) -----
-  let session = []; // entries: {id, bookId, chapter, verse, label, text, n}
+  let session = [];
   let showSessionPanel = false;
-
-  // ----- Verse ref-counts (chips) -----
   let verseRefCounts = {};
 
-  // Navigation picker (boek -> hoofdstuk dropdowns)
+  // ----- Navigatie-picker (boek -> hoofdstuk) -----
   let showNavigationPicker = false;
   let pickerBook = null;
   let pickerChapter = null;
   let pickerBookInfo = null;
 
   $: overlayOpen = showSheet || showSessionPanel || showNavigationPicker;
-  $: sheetTop = sheetStack.length ? sheetStack[sheetStack.length - 1] : null;
+  $: canGoBack = navStack.length > 1;
+  $: trail = displayItems(navStack);
+  $: trailScrollableLeft = trailScrollLeft > 4;
+  let trailScrollLeft = 0;
+  // Houd de nieuwste crumb in beeld (alleen als het pad echt verandert).
+  let lastTrailKey = '';
+  afterUpdate(async () => {
+    const key = navStack.map((e) => `${e.bookId}:${e.chapter}:${e.verse}`).join('|');
+    if (key === lastTrailKey) return;
+    lastTrailKey = key;
+    await tick();
+    if (trailCrumbsEl) trailCrumbsEl.scrollLeft = trailCrumbsEl.scrollWidth;
+  });
+  function onTrailScroll() {
+    trailScrollLeft = trailCrumbsEl ? trailCrumbsEl.scrollLeft : 0;
+  }
 
   onMount(async () => {
     try {
       await StatusBar.setBackgroundColor({ color: '#2c3e50' });
       await StatusBar.setStyle({ style: Style.Dark });
     } catch (e) {
-      // Only native platforms have the status bar plugin
+      // Alleen native platforms hebben de status bar plugin
     }
     await loadBooks();
-    restoreFromURL();
-    // Support the browser/system back button: when the URL hash changes
-    // (back/forward swipe or button), navigate to the verse it points to.
+    const start = parseHash(window.location.hash);
+    if (start) await goTo(start.bookId, start.chapter, start.verse, { trail: 'push', url: 'replace' });
+    navReady = true;
+    // Terug-veeg/knop van het systeem: altijd één crumb terug.
+    window.addEventListener('popstate', onPopState);
+    // Handmatig ingetypte of gedeelde hash, of een anchor-link: als de URL naar
+    // een andere plek wijst dan waar we staan, volgen we die (en komt hij op
+    // het pad). Onze eigen pushState/replaceState veroorzaakt geen hashchange,
+    // dus dit kan niet met onszelf in de knoop raken.
     window.addEventListener('hashchange', onHashChange);
   });
 
-  // ---- Navigation trail (breadcrumb) helpers ----
-  $: canGoBack = navStack.length > 1;
-  $: trail = navStack.map((e, i) => ({ ...e, isLast: i === navStack.length - 1 }));
+  // ---------------- Kruimelpad / locatie ----------------
+  function getBookName(bookId) {
+    const book = books.find((b) => b.id === bookId);
+    return book ? book.name : bookId;
+  }
 
-  function pushNav(bookId, chapter, verse) {
-    const label = `${getBookName(bookId)} ${chapter}:${verse}`;
-    // Don't stack the same verse twice in a row.
-    const last = navStack[navStack.length - 1];
-    if (last && last.bookId === bookId && last.chapter === chapter && last.verse === verse) return;
-    navStack = [...navStack, { bookId, chapter, verse, label }];
+  function entryFor(bookId, chapter, verse) {
+    return makeEntry(bookId, chapter || null, verse || null, getBookName(bookId));
+  }
+
+  // De enige plek waar de gebruiker van locatie verandert.
+  // opts.trail: 'push' (standaard) | 'none'   opts.url: 'push' | 'replace' | 'none'
+  async function goTo(bookId, chapter, verse, opts = {}) {
+    if (!bookId) return;
+    const trailMode = opts.trail || 'push';
+    const urlMode = opts.url || 'push';
+    let entry = entryFor(bookId, chapter || 1, verse);
+
+    if (trailMode === 'push') {
+      const res = pushEntry(navStack, entry);
+      navStack = res.trail;
+      trailTrimmed = trailTrimmed || res.trimmed;
+      entry = navStack[navStack.length - 1];
+    }
+
+    syncUrl(entry, urlMode);
+    await applyEntry(entry);
+  }
+
+  function syncUrl(entry, mode) {
+    if (mode === 'none' || !entry) return;
+    const url = '#' + hashFor(entry);
+    if (window.location.hash === url) return;
+    if (mode === 'replace') history.replaceState({ nav: true }, '', url);
+    else history.pushState({ nav: true }, '', url);
+  }
+
+  // Laadt een locatie zonder het pad of de history aan te raken. Een teller
+  // zorgt dat een trage laadactie nooit een nieuwere navigatie overschrijft
+  // (bijv. drill -> meteen terug: de oude laadactie komt later binnen).
+  let applySeq = 0;
+  async function applyEntry(entry) {
+    if (!entry) return;
+    const seq = ++applySeq;
+    loading = true;
+    error = null;
+    try {
+      if (!bookData || bookData.id !== entry.bookId) {
+        selectedChapter = null;
+        selectedVerse = null;
+        chapterData = null;
+        verseRefCounts = {};
+        bookData = null;
+        const data = await getBook(entry.bookId);
+        if (seq !== applySeq) return;
+        bookData = data;
+      }
+      selectedBook = entry.bookId;
+      const chapter = entry.chapter || 1;
+      if (selectedChapter !== chapter || !chapterData) {
+        chapterData = null;
+        verseRefCounts = {};
+        selectedChapter = chapter;
+        const data = await getChapterData(entry.bookId, chapter);
+        if (seq !== applySeq) return;
+        chapterData = data;
+        await loadRefCounts();
+        if (seq !== applySeq) return;
+      }
+      selectedVerse = entry.verse || null;
+      if (entry.verse) setTimeout(() => scrollToVerse(entry.verse), 120);
+    } catch (e) {
+      if (seq === applySeq) error = e.message;
+    } finally {
+      if (seq === applySeq) loading = false;
+    }
   }
 
   async function goBack() {
     if (navStack.length < 2) return;
-    navStack = navStack.slice(0, -1);
+    navStack = truncateTo(navStack, navStack.length - 2);
     const target = navStack[navStack.length - 1];
-    await selectBook(target.bookId);
-    await selectChapter(target.chapter);
-    selectedVerse = target.verse;
-    updateURL(target.bookId, target.chapter, target.verse);
     closeSheet();
-    setTimeout(() => scrollToVerse(target.verse), 100);
+    syncUrl(target, 'replace');
+    await applyEntry(target);
   }
 
-  function jumpToCrumb(i) {
-    if (i < 0 || i >= navStack.length) return;
-    navStack = navStack.slice(0, i + 1);
-    const target = navStack[i];
-    selectBook(target.bookId).then(() => selectChapter(target.chapter)).then(() => {
-      selectedVerse = target.verse;
-      updateURL(target.bookId, target.chapter, target.verse);
-    });
+  async function jumpToCrumb(i) {
+    if (i < 0 || i >= navStack.length - 1) return;
+    navStack = truncateTo(navStack, i);
+    const target = navStack[navStack.length - 1];
     closeSheet();
-    setTimeout(() => scrollToVerse(target.verse), 100);
+    syncUrl(target, 'replace');
+    await applyEntry(target);
   }
 
-  function onHashChange() {
-    const hash = window.location.hash.slice(1);
-    if (!hash) return;
-    const parts = hash.split('/');
-    if (!parts[0]) return;
-    const bookId = parts[0];
-    const chapter = parseInt(parts[1], 10);
-    const verse = parts.length >= 3 ? parseInt(parts[2], 10) : NaN;
-    if (!bookId || isNaN(chapter)) return;
-    // Navigate without pushing onto the trail (we're going back in history).
-    if (selectedBook !== bookId) selectBook(bookId);
-    if (selectedChapter !== chapter) selectChapter(chapter);
-    if (!isNaN(verse)) {
-      selectedVerse = verse;
-      setTimeout(() => scrollToVerse(verse), 100);
+  function onPopState() {
+    // Een back/forward-gesture verandert ook de hash, en dus komt er meteen een
+    // hashchange achteraan met de tússenstand van de history. Die negeren we:
+    // anders zet die de locatie terug naar het hoofdstuk (zonder vers) en raakt
+    // het pad uit lijn met het scherm.
+    lastPopstateAt = Date.now();
+    if (!navReady || navStack.length < 2) {
+      // Eén crumb: de back-gesture mag de app/PWA gewoon verlaten.
+      return;
     }
+    navStack = truncateTo(navStack, navStack.length - 2);
+    const target = navStack[navStack.length - 1];
+    // De back-gesture is nu verbruikt: zet de URL terug op de huidige plek,
+    // zodat de volgende gesture weer precies één crumb teruggaat.
+    history.pushState({ nav: true }, '', '#' + hashFor(target));
+    closeSheet();
+    applyEntry(target);
   }
 
-  function restoreFromURL() {
-    const hash = window.location.hash.slice(1);
-    if (hash) {
-      const parts = hash.split('/');
-      if (parts.length >= 1 && parts[0]) {
-        const bookId = parts[0];
-        selectBook(bookId);
-        if (parts.length >= 2 && parts[1]) {
-          const chapterNum = parseInt(parts[1], 10);
-          if (!isNaN(chapterNum)) selectedChapter = chapterNum;
-        }
-        if (parts.length >= 3 && parts[2]) {
-          const verseNum = parseInt(parts[2], 10);
-          if (!isNaN(verseNum)) selectedVerse = verseNum;
-        }
-      }
-    }
-  }
-
-  function updateURL(bookId, chapterNum, verseNum) {
-    if (bookId && chapterNum && verseNum) {
-      window.location.hash = `${bookId}/${chapterNum}/${verseNum}`;
-    } else if (bookId && chapterNum) {
-      window.location.hash = `${bookId}/${chapterNum}`;
-    } else if (bookId) {
-      window.location.hash = bookId;
-    } else {
-      window.location.hash = '';
-    }
+  // Externe sprong (gedeelde link, handmatig ingetypte hash): volg de URL.
+  async function onHashChange() {
+    if (!navReady) return;
+    if (Date.now() - lastPopstateAt < 600) return;
+    const target = parseHash(window.location.hash);
+    if (!target) return;
+    const current = navStack[navStack.length - 1];
+    if (current && current.bookId === target.bookId && (current.chapter || 1) === (target.chapter || 1) && (current.verse || null) === (target.verse || null)) return;
+    await goTo(target.bookId, target.chapter, target.verse, { trail: 'push', url: 'none' });
   }
 
   async function loadBooks() {
@@ -150,45 +216,7 @@
     }
   }
 
-  async function selectBook(bookId) {
-    try {
-      loading = true;
-      error = null;
-      selectedBook = bookId;
-      selectedChapter = null;
-      selectedVerse = null;
-      chapterData = null;
-      verseRefCounts = {};
-      bookData = await getBook(bookId);
-      updateURL(bookId, null);
-      if (bookData && bookData.chapters > 0) {
-        const targetChapter = selectedChapter || 1;
-        await selectChapter(targetChapter);
-      }
-    } catch (e) {
-      error = e.message;
-    } finally {
-      loading = false;
-    }
-  }
-
-  async function selectChapter(chapterNum) {
-    try {
-      loading = true;
-      error = null;
-      selectedChapter = chapterNum;
-      selectedVerse = null;
-      chapterData = await getChapterData(selectedBook, chapterNum);
-      updateURL(selectedBook, chapterNum, null);
-      await loadRefCounts();
-    } catch (e) {
-      error = e.message;
-    } finally {
-      loading = false;
-    }
-  }
-
-  // Count crossrefs per verse so we can put a chip on verses that have a trail.
+  // Aantal kruisverwijzingen per vers, voor de chip in de tekst.
   async function loadRefCounts() {
     if (!selectedBook || !selectedChapter) { verseRefCounts = {}; return; }
     try {
@@ -199,11 +227,6 @@
     } catch (e) {
       verseRefCounts = {};
     }
-  }
-
-  function getBookName(bookId) {
-    const book = books.find((b) => b.id === bookId);
-    return book ? book.name : bookId;
   }
 
   // ---------------- Scrutatio-sessie ----------------
@@ -233,104 +256,74 @@
   }
   async function jumpToSession(s) {
     showSessionPanel = false;
-    if (selectedBook !== s.bookId) {
-      await selectBook(s.bookId);
-      await selectChapter(s.chapter);
-    } else if (selectedChapter !== s.chapter) {
-      await selectChapter(s.chapter);
-    }
-    openVerse(s.verse);
+    await goTo(s.bookId, s.chapter, s.verse);
+    await openVerse(s.verse);
   }
 
   // ---------------- Bottom sheet / drill ----------------
-  async function getVerseText(bookId, chapter, verse) {
-    const data = await getChapterData(bookId, chapter);
-    const v = data.verses.find((x) => x.verse === verse);
-    return v ? v.text : '';
-  }
-
-  async function pushEntry(bookId, chapter, verse) {
-    loadingSheet = true;
-    try {
-      const [data, refs] = await Promise.all([
-        getChapterData(bookId, chapter),
-        getCrossRefsForChapter(bookId, chapter),
-      ]);
-      const verseObj = data.verses.find((x) => x.verse === verse);
-      const text = verseObj ? verseObj.text : '';
-      const verseRefs = refs.filter((r) => r.from.verse === verse);
-      sheetStack = [...sheetStack, { bookId, chapter, verse, text, refs: verseRefs }];
-    } catch (e) {
-      console.error('Error loading cross references:', e);
-      sheetStack = [...sheetStack, { bookId, chapter, verse, text: '', refs: [] }];
-    } finally {
-      loadingSheet = false;
-    }
-  }
-
   function refLabel(ref) {
     const isRange = ref.to.endVerse;
     const base = `${getBookName(ref.to.book)} ${ref.to.chapter}:${ref.to.verse}`;
     return isRange ? `${base}-${ref.to.endVerse}` : base;
   }
   function entryLabel(e) {
-    return `${getBookName(e.bookId)} ${e.chapter}:${e.verse}`;
+    return e ? `${getBookName(e.bookId)} ${e.chapter}:${e.verse}` : '';
   }
 
-  function openVerse(verseNum) {
+  async function loadSheetEntry(bookId, chapter, verse) {
+    loadingSheet = true;
+    sheetEntry = { bookId, chapter, verse, text: '', refs: null };
+    try {
+      const [data, refs] = await Promise.all([
+        getChapterData(bookId, chapter),
+        getCrossRefsForChapter(bookId, chapter),
+      ]);
+      const verseObj = data.verses.find((x) => x.verse === verse);
+      sheetEntry = {
+        bookId, chapter, verse,
+        text: verseObj ? verseObj.text : '',
+        refs: refs.filter((r) => r.from.verse === verse),
+      };
+    } catch (e) {
+      console.error('Kon kruisverwijzingen niet laden:', e);
+      sheetEntry = { bookId, chapter, verse, text: '', refs: [] };
+    } finally {
+      loadingSheet = false;
+    }
+  }
+
+  // Een vers aantikken opent de sheet en zet het vers in de sessie; het is geen
+  // locatiewissel (je stond al in dat hoofdstuk), dus het komt niet op het pad
+  // en er komt geen history-entry bij.
+  async function openVerse(verseNum) {
     const text = chapterData ? (chapterData.verses.find((v) => v.verse === verseNum)?.text || '') : '';
     const n = verseRefCounts[verseNum] || 0;
-    // Merely tapping a verse goes to the "aangeraakte verzen" session list only;
-    // it does NOT go on the crossref breadcrumb trail (that's for clicks-through).
     addToSession(selectedBook, selectedChapter, verseNum, text, n);
     selectedVerse = verseNum;
-    sheetStack = [];
     showSheet = true;
-    updateURL(selectedBook, selectedChapter, verseNum);
-    pushEntry(selectedBook, selectedChapter, verseNum);
-  }
-
-  function sheetBack() {
-    if (sheetStack.length > 1) {
-      sheetStack = sheetStack.slice(0, -1);
-    }
-  }
-
-  // Tapping a crossref navigates to the referenced verse in the main chapter
-  // view (book/chapter/verse), highlights it and scrolls to it — same as before
-  // the redesign — and records the move on the persistent breadcrumb trail so
-  // you can always step back (goBack / jump to a crumb).
-  async function drillIn(ref) {
-    // Onthoud het bronvers vóórdat closeSheet() langskomt: die zet
-    // selectedVerse op null, waardoor het vertrekpunt anders nooit op het
-    // navigatiepad belandde (en de terug-knop dus altijd uit bleef).
-    const fromBook = selectedBook;
-    const fromChapter = selectedChapter;
-    const fromVerse = selectedVerse;
-    closeSheet();
-    // Record the source verse (the one we clicked from) then the destination, so
-    // the trail is a real click-through trace. pushNav dedupes, keeping the path
-    // clean when continuing from the same verse.
-    if (fromVerse) pushNav(fromBook, fromChapter, fromVerse);
-    pushNav(ref.to.book, ref.to.chapter, ref.to.verse);
-    if (selectedBook !== ref.to.book) {
-      await selectBook(ref.to.book);
-    }
-    if (selectedChapter !== ref.to.chapter) {
-      await selectChapter(ref.to.chapter);
-    }
-    selectedVerse = ref.to.verse;
-    updateURL(ref.to.book, ref.to.chapter, ref.to.verse);
-    setTimeout(() => scrollToVerse(ref.to.verse), 100);
+    await loadSheetEntry(selectedBook, selectedChapter, verseNum);
   }
 
   function closeSheet() {
     showSheet = false;
+    sheetEntry = null;
     selectedVerse = null;
-    sheetStack = [];
   }
 
-  // ---------------- Navigation picker (dropdowns: boek -> hoofdstuk) ----------------
+  // Tik op een kruisverwijzing: het vers waar je vandaan klikte komt op het pad,
+  // daarna het doelvers. Zo is "terug" altijd één echte stap terug.
+  async function drillIn(ref) {
+    const from = sheetEntry ? entryFor(sheetEntry.bookId, sheetEntry.chapter, sheetEntry.verse) : null;
+    closeSheet();
+    if (from) {
+      const res = pushEntry(navStack, from);
+      navStack = res.trail;
+      trailTrimmed = trailTrimmed || res.trimmed;
+    }
+    await goTo(ref.to.book, ref.to.chapter, ref.to.verse);
+  }
+
+  // ---------------- Navigatie-picker (boek -> hoofdstuk) ----------------
   function openNavigationPicker() {
     closeSheet();
     showNavigationPicker = true;
@@ -354,10 +347,7 @@
   async function jumpToSelection() {
     if (!pickerBook || !pickerChapter) return;
     closeNavigationPicker();
-    // Jumping via the picker is a fresh start — clear the crossref trail.
-    navStack = [];
-    if (selectedBook !== pickerBook) await selectBook(pickerBook);
-    if (selectedChapter !== pickerChapter) await selectChapter(pickerChapter);
+    await goTo(pickerBook, pickerChapter);
   }
   $: pickerBookData = pickerBook ? books.find((b) => b.id === pickerBook) : null;
   $: pickerChapterCount = pickerBookInfo ? Array(pickerBookInfo.chapters || 0).fill(0).map((_, i) => i + 1) : [];
@@ -386,6 +376,7 @@
   $: paragraphs = chapterData ? groupIntoParagraphs(chapterData.verses) : [];
 </script>
 
+
 <main class:overlay={overlayOpen}>
   <header>
     <h1>Scrutatio Online</h1>
@@ -398,9 +389,9 @@
     </button>
   </header>
 
-  <!-- Persistent navigation trail: shows your whole crossref flow and lets you go back -->
+  <!-- Kruimelpad: je hele weg door de verzen, met de huidige plek als laatste crumb -->
   {#if trail.length > 0}
-    <nav class="trail" aria-label="Navigatiepad">
+    <nav class="trail" class:more-left={trailScrollableLeft} aria-label="Kruimelpad">
       <button
         class="trail-back"
         disabled={!canGoBack}
@@ -409,14 +400,17 @@
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
       </button>
-      <div class="trail-crumbs">
+      <div class="trail-crumbs" bind:this={trailCrumbsEl} on:scroll={onTrailScroll}>
+        {#if trailTrimmed}
+          <span class="trail-sep" aria-hidden="true">…</span>
+        {/if}
         {#each trail as e, i}
-          {#if i > 0}<span class="trail-sep">›</span>{/if}
-          <button
-            class="trail-crumb"
-            class:last={e.isLast}
-            on:click={() => jumpToCrumb(i)}
-          >{e.label}</button>
+          {#if i > 0 || trailTrimmed}<span class="trail-sep" aria-hidden="true">›</span>{/if}
+          {#if e.isLast}
+            <span class="trail-crumb last" aria-current="location" title={e.title}>{e.text}</span>
+          {:else}
+            <button class="trail-crumb" on:click={() => jumpToCrumb(i)} title={e.title}>{e.text}</button>
+          {/if}
         {/each}
       </div>
     </nav>
@@ -430,14 +424,14 @@
   {/if}
 
   {#if !selectedBook && !loading}
-    <IntroPage onStart={() => { if (books.length > 0) selectBook(books[0].id); }} />
+    <IntroPage onStart={() => { if (books.length > 0) goTo(books[0].id, 1); }} />
   {:else}
     <div class="container">
       <aside class="sidebar">
         <h2>Boeken</h2>
         <nav class="book-list">
           {#each books as book}
-            <button class="book-item" class:active={selectedBook === book.id} on:click={() => selectBook(book.id)}>
+            <button class="book-item" class:active={selectedBook === book.id} on:click={() => goTo(book.id, 1)}>
               {book.name}
             </button>
           {/each}
@@ -480,7 +474,7 @@
             </div>
             {#if selectedChapter < bookData.chapters}
               <div class="next-chapter-container">
-                <button class="next-chapter-button" on:click={() => selectChapter(selectedChapter + 1)}>Volgende hoofdstuk →</button>
+                <button class="next-chapter-button" on:click={() => goTo(selectedBook, selectedChapter + 1)}>Volgende hoofdstuk →</button>
               </div>
             {/if}
           </div>
@@ -490,7 +484,7 @@
             <p>{bookData.chapters} hoofdstukken • {bookData.verseCount} verzen</p>
             <div class="chapters-grid">
               {#each Array(bookData.chapters) as _, i}
-                <button class="chapter-button" on:click={() => selectChapter(i + 1)}>{i + 1}</button>
+                <button class="chapter-button" on:click={() => goTo(bookData.id, i + 1)}>{i + 1}</button>
               {/each}
             </div>
           </div>
@@ -504,7 +498,7 @@
           <h3>Hoofdstukken</h3>
           <nav class="chapter-list">
             {#each Array(bookData.chapters) as _, i}
-              <button class="chapter-nav-item" class:active={selectedChapter === i + 1} on:click={() => selectChapter(i + 1)}>{i + 1}</button>
+              <button class="chapter-nav-item" class:active={selectedChapter === i + 1} on:click={() => goTo(selectedBook, i + 1)}>{i + 1}</button>
             {/each}
           </nav>
         </aside>
@@ -522,33 +516,27 @@
   <div class="bottom-sheet" class:open={showSheet} role="dialog" aria-label="Kruisverwijzingen">
     <div class="grab"></div>
     <div class="sheet-head">
-      <button class="backbtn" disabled={!sheetTop || sheetStack.length <= 1} on:click={sheetBack} aria-label="Terug">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-      </button>
       <div class="crumb">
-        {#each sheetStack as e, i}
-          {#if i > 0}<span class="sep">›</span>{/if}
-          <span class:cur={i === sheetStack.length - 1}>{entryLabel(e)}</span>
-        {/each}
+        <span class="cur">{entryLabel(sheetEntry)}</span>
       </div>
       <button class="closebtn" on:click={closeSheet} aria-label="Sluit">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
     <div class="sheet-body">
-      {#if loadingSheet && !sheetTop}
+      {#if loadingSheet && !sheetEntry}
         <div class="loading">Laden...</div>
-      {:else if sheetTop}
-        <div class="vs-label">{entryLabel(sheetTop)}</div>
-        <div class="vs-text">{sheetTop.text || '(tekst niet beschikbaar)'}</div>
+      {:else if sheetEntry}
+        <div class="vs-label">{entryLabel(sheetEntry)}</div>
+        <div class="vs-text">{sheetEntry.text || '(tekst niet beschikbaar)'}</div>
         <div class="vs-count">
-          {sheetTop.refs.length === 0 ? 'geen kruisverwijzingen' : sheetTop.refs.length + ' kruisverwijzing' + (sheetTop.refs.length > 1 ? 'ingen' : '')}
+          {!sheetEntry.refs ? 'laden…' : sheetEntry.refs.length === 0 ? 'geen kruisverwijzingen' : sheetEntry.refs.length + ' kruisverwijzing' + (sheetEntry.refs.length > 1 ? 'ingen' : '')}
         </div>
-        {#if sheetTop.refs.length === 0}
+        {#if sheetEntry.refs && sheetEntry.refs.length === 0}
           <div class="refmsg">Geen kruisverwijzingen voor dit vers.</div>
-        {:else}
+        {:else if sheetEntry.refs}
           <div class="refmsg hint">Tik op een verwijzing om naar dat vers te gaan.</div>
-          {#each sheetTop.refs as ref}
+          {#each sheetEntry.refs as ref}
             <button class="refrow" on:click={() => drillIn(ref)}>
               <span class="reftitle">{refLabel(ref)}</span>
               <span class="chev">›</span>
@@ -694,31 +682,44 @@
   }
   .goto-button:hover { background: rgba(255, 255, 255, 0.25); }
 
-  /* Persistent navigation trail (breadcrumb) */
+  /* Kruimelpad (breadcrumb) */
   .trail {
     display: flex; align-items: center; gap: 6px;
     background: #243342;
     color: #cfd8e3;
-    padding: 6px 12px;
+    padding: 5px 10px;
     font-size: 12.5px;
-    overflow-x: auto; -webkit-overflow-scrolling: touch;
     flex-shrink: 0;
   }
+  /* De terug-knop blijft staan; alleen de crumbs scrollen horizontaal. */
   .trail-back {
-    background: rgba(255,255,255,0.12); border: none; width: 26px; height: 26px;
+    background: rgba(255,255,255,0.12); border: none; width: 30px; height: 30px;
     border-radius: 50%; color: #fff; cursor: pointer; display: flex;
     align-items: center; justify-content: center; flex-shrink: 0;
+    touch-action: manipulation;
   }
-  .trail-back:disabled { opacity: 0.35; cursor: default; }
-  .trail-back:not(:disabled):active { background: rgba(255,255,255,0.25); }
-  .trail-crumbs { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
-  .trail-sep { color: #7f94aa; }
+  .trail-back:disabled { opacity: 0.3; cursor: default; }
+  .trail-back:not(:disabled):active { background: rgba(255,255,255,0.28); }
+  .trail-crumbs {
+    display: flex; align-items: center; gap: 3px; white-space: nowrap;
+    flex: 1; min-width: 0;
+    overflow-x: auto; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .trail-crumbs::-webkit-scrollbar { display: none; }
+  /* Links een fade zodat je ziet dat er nog meer stappen vóór liggen. */
+  .trail.more-left .trail-crumbs {
+    mask-image: linear-gradient(to right, transparent 0, #000 22px);
+    -webkit-mask-image: linear-gradient(to right, transparent 0, #000 22px);
+  }
+  .trail-sep { color: #7f94aa; flex-shrink: 0; }
   .trail-crumb {
-    background: none; border: none; padding: 2px 5px; border-radius: 4px;
+    background: none; border: none; padding: 4px 5px; border-radius: 4px;
     color: #9fb3c8; cursor: pointer; font-family: inherit; font-size: 12.5px;
+    flex-shrink: 0;
   }
   .trail-crumb:hover { background: rgba(255,255,255,0.12); color: #fff; }
-  .trail-crumb.last { color: #fff; font-weight: 600; cursor: default; }
+  .trail-crumb.last { color: #fff; font-weight: 700; cursor: default; padding-right: 9px; }
   .trail-crumb.last:hover { background: none; }
 
 
@@ -839,15 +840,12 @@
 
   .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 10px auto 2px; flex-shrink: 0; }
   .sheet-head { padding: 8px 16px 0; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-  .backbtn, .closebtn {
+  .closebtn {
     background: transparent; border: none; width: 34px; height: 34px; border-radius: 50%;
     display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--muted);
   }
-  .backbtn { color: var(--link-dark); }
-  .backbtn:disabled { visibility: hidden; }
-  .backbtn:active, .closebtn:active { background: #ecf0f1; }
+  .closebtn:active { background: #ecf0f1; }
   .crumb { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
-  .crumb .sep { color: var(--muted); }
   .crumb span { overflow: hidden; text-overflow: ellipsis; }
   .crumb .cur { color: var(--ink); font-weight: 600; }
 
