@@ -23,12 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 
-# Capacitor
-ios/App/Pods
-ios/App/Podfile.lock
-ios/App/App/public
-.DS_Store
-
 node_modules/
 
 # Playwright

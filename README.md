@@ -118,6 +118,10 @@ De app is een installable Progressive Web App (via `vite-plugin-pwa`):
   zodat bijbeltekst offline leesbaar is.
 - Eventuele data-updates vereisen een SW-versiebump (workbox precache).
 
+Op iOS: open de site in Safari en kies **Deel → Zet op beginscherm**. De app start
+dan schermvullend (meta-tags en `manifest.json` staan in `index.html`), zonder
+App Store en zonder native wrapper.
+
 ## Up-to-date houden & validatie (CI)
 
 Geautomatiseerde dependency-updates kunnen de app breken; daarom is er een
@@ -146,4 +150,7 @@ test- en CI-laag:
 
 - **Frontend:** Svelte, Vite, vite-plugin-pwa
 - **Data:** statische JSON (Willibrordvertaling 1975 + Jeruzalem Bijbel 1966 kruisverwijzingen)
-- **Native wrapper:** Capacitor (iOS) — optioneel
+- **Native wrapper:** geen. De app is een PWA; op iOS gebruik je "Zet op beginscherm"
+  (Safari). De Capacitor-wrapper en `frontend/ios/` zijn verwijderd omdat ze alleen
+  voor een App Store-build dienden. Mocht dat ooit nodig zijn, dan kan een wrapper
+  opnieuw worden opgezet met `npx cap init` + `npx cap add ios`.

@@ -11,9 +11,6 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "build:verse-index": "node scripts/build-verse-index.mjs",
-    "sync": "npm run build && npx cap sync",
-    "ios": "npm run sync && npx cap open ios",
-    "ios:run": "npm run sync && npx cap run ios",
     "generate-icons": "node generate-icons.js && node convert-icons.js"
   },
   "devDependencies": {
@@ -26,11 +23,6 @@
     "vitest": "^5.0.1"
   },
   "dependencies": {
-    "@capacitor/app": "^7.1.0",
-    "@capacitor/cli": "^7.4.4",
-    "@capacitor/core": "^7.4.4",
-    "@capacitor/ios": "^7.4.4",
-    "@capacitor/status-bar": "^7.0.1",
     "vite-plugin-pwa": "^1.3.0"
   }
 }
