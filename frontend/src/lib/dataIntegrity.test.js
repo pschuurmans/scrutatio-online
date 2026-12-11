@@ -62,6 +62,35 @@ describe('books.json <-> book files', () => {
   })
 })
 
+describe('verse index (data/verse-index.json)', () => {
+  it('matches the books exactly (same chapters and verses)', () => {
+    const index = readJSON('verse-index.json')
+    for (const b of booksMeta) {
+      const book = readJSON(`books/${b.id}.json`)
+      const single = book.chapters === 1
+      const expected = {}
+      for (const v of book.verses) {
+        const ch = single && v.chapter === 0 ? 1 : v.chapter
+        ;(expected[ch] ||= []).push(v.verse)
+      }
+      const got = index[b.id]
+      expect(got, `verse-index missing ${b.id}`).toBeTruthy()
+      expect(Object.keys(got).sort(), `chapters of ${b.id}`).toEqual(
+        Object.keys(expected).sort(),
+      )
+      for (const ch of Object.keys(expected)) {
+        expect(got[ch], `${b.id} ${ch}`).toEqual(expected[ch].sort((x, y) => x - y))
+      }
+    }
+  })
+
+  it('has no books that are absent from books.json', () => {
+    const index = readJSON('verse-index.json')
+    const ids = new Set(booksMeta.map((b) => b.id))
+    expect(Object.keys(index).every((id) => ids.has(id))).toBe(true)
+  })
+})
+
 describe('cross-reference data integrity', () => {
   it('every index entry maps to an existing file', () => {
     for (const entry of crossrefIndex.books || []) {
