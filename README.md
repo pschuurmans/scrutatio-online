@@ -19,6 +19,7 @@ frontend/
   public/data/            # Alle statische data (lazy geladen)
     books.json            # Boekenlijst (id, naam, volgorde)
     books/*.json          # Volledige tekst per boek
+    verse-index.json      # Welke verzen per boek/hoofdstuk bestaan (zie hieronder)
     jb/                   # Kruisverwijzingen (Jeruzalem Bijbel 1966)
       index.json          # Engelse afkorting -> kruisverwijzingsbestand
       book-mapping.json   # Engelse afkorting -> Nederlands boek-id
@@ -34,8 +35,29 @@ de repo ter referentie maar wordt niet meer geladen.
 
 De `cleanVerseText`-logica (HTML-entities decoderen, voetnoot/`<abbr>`-markers en
 tags strippen, whitespace normaliseren) die vroeger in Go zat, is nu een exacte
-port in `frontend/src/lib/bibleData.js`. Van de 35.541 verzen is de uitvoer
-geverifieerd identiek aan de oorspronkelijke Go backend.
+port in `frontend/src/lib/bibleData.js`. Een `<br />` of regeleinde is een
+**woordscheiding** en wordt door één spatie vervangen (dichtregels plakten anders aan
+elkaar).
+
+## Kruisverwijzingen: alleen wat bestaat
+
+De JB 1966 is via OCR uit de paginamarges gehaald en bevat daardoor verwijzingen naar
+hoofdstukken en verzen die niet bestaan (~13%). `data/verse-index.json` legt per
+boek/hoofdstuk vast welke verzen er écht zijn; `getCrossRefsForChapter` laat een
+verwijzing vallen als het geannoteerde vers, het doelvers (of het einde van een bereik)
+niet bestaat, of als de verwijzing naar het eigen vers wijst. Zo toont de app nooit een
+dode link — en zodra de extractie verbeterd en opnieuw gedraaid is, komen de goede
+verwijzingen vanzelf terug.
+
+`verse-index.json` wordt gegenereerd uit `books/*.json`:
+
+```bash
+cd frontend
+npm run build:verse-index      # hergenereer na een wijziging in books/*.json
+```
+
+`src/lib/dataIntegrity.test.js` controleert in CI dat de index exact met de boeken
+overeenkomt.
 
 ## Lokaal draaien
 

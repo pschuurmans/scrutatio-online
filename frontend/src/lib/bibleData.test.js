@@ -59,7 +59,7 @@ const bookMappingJson = {
 
 const genCrossRefJson = {
   book: 'Gen',
-  totalReferences: 2,
+  totalReferences: 5,
   crossReferences: [
     {
       from: { chapter: 1, verse: 1 },
@@ -76,7 +76,34 @@ const genCrossRefJson = {
       to: { book: 'Ps', chapter: 1, verse: 1 },
       votes: 1,
     },
+    {
+      // target chapter does not exist -> dropped
+      from: { chapter: 1, verse: 1 },
+      to: { book: 'Ps', chapter: 99, verse: 2 },
+      votes: 1,
+    },
+    {
+      // the annotated verse (Gen 1:2) does not exist -> dropped
+      from: { chapter: 1, verse: 2 },
+      to: { book: 'Ps', chapter: 90, verse: 2 },
+      votes: 1,
+    },
+    {
+      // self-reference (book name lost in OCR) -> dropped
+      from: { chapter: 1, verse: 1 },
+      to: { book: 'Gen', chapter: 1, verse: 1 },
+      votes: 1,
+    },
   ],
+}
+
+// Which verses really exist (data/verse-index.json). Note the gap in Genesis 1
+// (only verses 1 and 3) — that is what catches the Gen 1:2 reference above.
+const verseIndexJson = {
+  genesis: { 1: [1, 3] },
+  filemon: { 1: [1, 2] },
+  apokalyps: { 4: [11] },
+  psalmen: { 90: [2] },
 }
 
 const psCrossRefJson = {
@@ -111,6 +138,7 @@ const routes = {
   'data/jb/book-mapping.json': bookMappingJson,
   'data/jb/gen.json': genCrossRefJson,
   'data/jb/ps.json': psCrossRefJson,
+  'data/verse-index.json': verseIndexJson,
 }
 
 beforeAll(() => {
@@ -143,20 +171,32 @@ describe('cleanVerseText', () => {
     expect(cleanVerseText('&euml;t &eacute;n &ldquo;citaat&rdquo;')).toBe('ët én “citaat”')
   })
 
-  it('preserves &nbsp; as a hard (non-breaking) space, matching the Go backend', () => {
-    // Go's \s does not match U+00A0; the port must keep it, not collapse it.
-    expect(cleanVerseText('water,&nbsp;<br />je zult')).toBe('water,\u00a0je zult')
+  it('preserves &nbsp; as a hard (non-breaking) space', () => {
+    // &nbsp; decodes to U+00A0; the ASCII whitespace class leaves it intact.
+    expect(cleanVerseText('God&nbsp;de&nbsp;Heer')).toBe('God\u00a0de\u00a0Heer')
+    // ...but when a line break hugs it, both collapse into one word separator.
+    expect(cleanVerseText('water,&nbsp;<br />je zult')).toBe('water, je zult')
   })
 
   it('strips remaining HTML tags and control characters', () => {
     expect(cleanVerseText('a<em>b</em>c')).toBe('abc')
-    expect(cleanVerseText('regel1<br />\u001aregel2\u0007')).toBe('regel1regel2')
   })
 
-  it('collapses ASCII whitespace and trims (newline/tab are control chars -> removed)', () => {
-    // \n and \t are control characters (0x09/0x0A), removed BEFORE whitespace
-    // collapse — matching the Go backend. Space runs collapse to one space.
-    expect(cleanVerseText('  veel   spaties\t en\nregeleinde  ')).toBe('veel spaties enregeleinde')
+  it('turns <br> and raw newlines into a word separator (was: glued)', () => {
+    // Regression: Ps 78:40 — "tartten zij,<br />\r\ngriefden zij" used to come
+    // out as "tartten zij,griefden zij".
+    expect(
+      cleanVerseText(
+        'Hoe vaak, in de woestijn, tartten zij,<br />\r\ngriefden zij in die eenzaamheid Hem,<br />\r\n&nbsp;',
+      ),
+    ).toBe('Hoe vaak, in de woestijn, tartten zij, griefden zij in die eenzaamheid Hem,')
+    expect(cleanVerseText('regel1<br />\u001aregel2\u0007')).toBe('regel1 regel2')
+    // raw CR/LF without a tag must separate too
+    expect(cleanVerseText('hief dit lied aan:\r\nIk wil zingen')).toBe('hief dit lied aan: Ik wil zingen')
+  })
+
+  it('collapses ASCII whitespace and trims, keeping words apart', () => {
+    expect(cleanVerseText('  veel   spaties\t en\nregeleinde  ')).toBe('veel spaties en regeleinde')
   })
 
   it('handles null/empty gracefully', () => {
@@ -236,6 +276,18 @@ describe('getCrossRefsForChapter', () => {
   it('filters out references from other chapters', async () => {
     const refs = await getCrossRefsForChapter('genesis', 1)
     expect(refs.every((r) => r.from.chapter === 1)).toBe(true)
+  })
+
+  it('drops refs with a non-existent target or annotated verse, or a self-reference', async () => {
+    const refs = await getCrossRefsForChapter('genesis', 1)
+    // Ps 99:2 -> chapter does not exist; Gen 1:2 ref -> verse does not exist;
+    // Gen 1:1 -> Gen 1:1 -> self-reference. Only the two real ones survive.
+    expect(refs).toHaveLength(2)
+    expect(refs.some((r) => r.to.chapter === 99)).toBe(false)
+    expect(refs.every((r) => r.from.verse === 1)).toBe(true)
+    expect(
+      refs.some((r) => r.to.book === r.from.book && r.to.verse === r.from.verse),
+    ).toBe(false)
   })
 
   it('returns an empty array when a book has no cross references', async () => {

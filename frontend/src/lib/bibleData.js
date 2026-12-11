@@ -17,12 +17,22 @@
 //
 // The raw verse text contains inline HTML tags (footnote <abbr> markers,
 // <em>, <br>, <div>, <i>, <p>) and HTML entities (&#39;, &euml;, &ldquo;,
-// &nbsp;, ...). Order matters: entities are decoded first, then the footnote
-// markers (*</abbr>) and trailing asterisks are removed, and only then are any
+// &nbsp;, ...). Order matters: entities are decoded first, then line breaks
+// (<br> and raw CR/LF) are turned into a SPACE, then the footnote markers
+// (*</abbr>) and trailing asterisks are removed, and only then are any
 // remaining tags stripped. This mirrors cleanVerseText in the Go source.
+//
+// NOTE: the original Go port DELETED <br> and the control characters \r\n\t
+// outright, which glued adjacent words together on line breaks (e.g. Ps 78:40
+// came out as "tartten zij,griefden zij"). Poetry is stored with <br /> between
+// the lines, so a line break must become a word separator, not vanish.
 // ---------------------------------------------------------------------------
 
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/g;
+// A poetry line break, together with any whitespace/nbsp hugging it, collapses
+// to a single space — so "zij,<br />\r\ngriefden" and "water,&nbsp;<br />je"
+// become word-separated instead of glued.
+const BR_TAG = /[ \t\r\n\f\u00a0]*<br\s*\/?>[ \t\r\n\f\u00a0]*/gi;
 const ABBR_STAR = /\*<\/abbr>/g;
 const TRAILING_STAR = /\*\s*$/g;
 const HTML_TAG = /<[^>]+>/g;
@@ -46,7 +56,10 @@ function decodeEntities(str) {
 export function cleanVerseText(text) {
   if (text == null) return '';
   let t = decodeEntities(text);
-  t = t.replace(CONTROL_CHARS, '');
+  // A line break is a word separator: replace <br> first (while it is still a
+  // tag), then turn the raw CR/LF/tab control characters into a space as well.
+  t = t.replace(BR_TAG, ' ');
+  t = t.replace(CONTROL_CHARS, ' ');
   t = t.replace(ABBR_STAR, '');
   t = t.replace(TRAILING_STAR, '');
   t = t.replace(HTML_TAG, '');
@@ -102,6 +115,27 @@ export async function getChapterData(bookId, chapterNum) {
 }
 
 // ---------------------------------------------------------------------------
+// Verse index
+//
+// A compact index of which verses actually exist per book/chapter
+// (data/verse-index.json, built by tools/build_verse_index.py). Used to drop
+// cross references that point at a chapter or verse the text does not contain —
+// the JB (1966) OCR extraction has ~13% such refs (see tools/audit_data.py).
+// Kept separate from the full book JSON so it stays cheap to load.
+// ---------------------------------------------------------------------------
+
+let verseIndexPromise;
+export function getVerseIndex() {
+  if (!verseIndexPromise) verseIndexPromise = fetchJSON('data/verse-index.json');
+  return verseIndexPromise;
+}
+
+function verseExists(index, bookId, chapter, verse) {
+  const verses = index[bookId] && index[bookId][String(chapter)];
+  return Array.isArray(verses) && verses.includes(verse);
+}
+
+// ---------------------------------------------------------------------------
 // Cross references (Jerusalem Bible 1966 source)
 //
 // The app now loads cross references exclusively from the JB (1966) extraction
@@ -146,16 +180,42 @@ async function getCrossrefBook(dutchBookId) {
 
 // Return cross references originating in a chapter, with To.Book mapped to
 // Dutch ids (mirrors GET /crossrefs/{bookId}/chapter/{chapterId}).
+//
+// References that cannot be shown truthfully are dropped:
+//  - the annotated verse (from.verse) does not exist in this chapter;
+//  - the target chapter/verse (or the end of a range) does not exist in the text;
+//  - the reference points at the very verse it annotates (self-reference).
+// This keeps the ~13% broken JB-OCR refs off screen until the extraction is fixed.
 export async function getCrossRefsForChapter(dutchBookId, chapterNum) {
   const meta = await getCrossrefMeta();
-  const data = await getCrossrefBook(dutchBookId);
+  const [data, verseIndex] = await Promise.all([
+    getCrossrefBook(dutchBookId),
+    getVerseIndex(),
+  ]);
   if (!data) return [];
 
   const result = [];
   for (const value of data.crossReferences || []) {
     if (value.from.chapter !== chapterNum) continue;
+    if (!verseExists(verseIndex, dutchBookId, value.from.chapter, value.from.verse)) {
+      continue;
+    }
     const toBook = meta.dutchByEnglish[value.to.book];
     if (!toBook) continue;
+    if (!verseExists(verseIndex, toBook, value.to.chapter, value.to.verse)) continue;
+    if (
+      value.to.endVerse != null &&
+      !verseExists(verseIndex, toBook, value.to.endChapter ?? value.to.chapter, value.to.endVerse)
+    ) {
+      continue;
+    }
+    if (
+      toBook === dutchBookId &&
+      value.to.chapter === value.from.chapter &&
+      value.to.verse === value.from.verse
+    ) {
+      continue; // self-reference — the book name was lost in the OCR
+    }
     result.push({
       from: {
         book: dutchBookId,
