@@ -301,11 +301,17 @@
   // the redesign — and records the move on the persistent breadcrumb trail so
   // you can always step back (goBack / jump to a crumb).
   async function drillIn(ref) {
+    // Onthoud het bronvers vóórdat closeSheet() langskomt: die zet
+    // selectedVerse op null, waardoor het vertrekpunt anders nooit op het
+    // navigatiepad belandde (en de terug-knop dus altijd uit bleef).
+    const fromBook = selectedBook;
+    const fromChapter = selectedChapter;
+    const fromVerse = selectedVerse;
     closeSheet();
     // Record the source verse (the one we clicked from) then the destination, so
     // the trail is a real click-through trace. pushNav dedupes, keeping the path
     // clean when continuing from the same verse.
-    if (selectedVerse) pushNav(selectedBook, selectedChapter, selectedVerse);
+    if (fromVerse) pushNav(fromBook, fromChapter, fromVerse);
     pushNav(ref.to.book, ref.to.chapter, ref.to.verse);
     if (selectedBook !== ref.to.book) {
       await selectBook(ref.to.book);
