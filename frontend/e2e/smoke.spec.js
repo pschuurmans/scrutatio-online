@@ -145,6 +145,44 @@ test('deep link opent het hoofdstuk uit de URL', async ({ page }) => {
   await expect(page.locator('#verse-3')).toBeVisible()
 })
 
+// Het kruimelpad moet de nieuwste stap zelf in beeld zetten: op een telefoon is
+// er geen ruimte voor het hele pad, en dan wil je niet eerst naar rechts vegen.
+test('kruimelpad toont de nieuwste stap zonder vegen', async ({ page, viewport }) => {
+  // Alleen op telefoonbreedte is het pad breder dan het scherm; op desktop past
+  // alles en valt er niets te scrollen.
+  test.skip(!viewport || viewport.width > 600, 'alleen relevant op telefoonbreedte')
+  await startReading(page)
+  // Stap 1 vanaf vers 1, daarna nog twee stappen diep via het gemarkeerde vers.
+  await openVerse(page, 1)
+  await sheet(page).locator('.refrow').first().click()
+  await expect(sheet(page)).not.toHaveClass(/open/)
+  for (let i = 0; i < 2; i++) {
+    // Pak een vers met een verwijzing-chip, zodat er zeker iets te klikken is.
+    await page.locator('.verse-container:has(.ref-count)').first().click()
+    await expect(sheet(page)).toHaveClass(/open/)
+    await sheet(page).locator('.refrow').first().click()
+    await expect(sheet(page)).not.toHaveClass(/open/)
+  }
+
+  const crumbs = await page.locator('.trail-crumb').count()
+  expect(crumbs, 'pad te kort om te kunnen scrollen').toBeGreaterThanOrEqual(3)
+  const fits = await page.evaluate(() => {
+    const box = document.querySelector('.trail-crumbs')
+    const last = document.querySelector('.trail-crumb.last')
+    if (!box || !last) return null
+    const b = box.getBoundingClientRect()
+    const l = last.getBoundingClientRect()
+    return {
+      scrollable: box.scrollWidth > box.clientWidth,
+      atRightEdge: Math.abs(box.scrollLeft - (box.scrollWidth - box.clientWidth)) <= 2,
+      fullyVisible: l.left >= b.left - 1 && l.right <= b.right + 1,
+    }
+  })
+  expect(fits.scrollable, 'testopstelling heeft een scrollbaar pad nodig').toBe(true)
+  expect(fits.atRightEdge, 'pad staat niet op het einde').toBe(true)
+  expect(fits.fullyVisible, 'nieuwste crumb valt deels buiten beeld').toBe(true)
+})
+
 // Deep link: het juiste hoofdstuk opent én het vers zelf wordt gemarkeerd en in
 // beeld gebracht (kruimelpad-logica zet de locatie in één keer neer).
 test('deep link markeert ook het vers zelf', async ({ page }) => {

@@ -45,17 +45,37 @@
   $: trail = displayItems(navStack);
   $: trailScrollableLeft = trailScrollLeft > 4;
   let trailScrollLeft = 0;
-  // Houd de nieuwste crumb in beeld (alleen als het pad echt verandert).
+  // Houd de nieuwste crumb altijd helemaal in beeld: bij elke wijziging van het
+  // pad, bij een andere breedte (rotatie, ander lettertype) en bij het openen
+  // van de app. Zonder dit moet je op mobiel eerst naar rechts vegen.
   let lastTrailKey = '';
   afterUpdate(async () => {
     const key = navStack.map((e) => `${e.bookId}:${e.chapter}:${e.verse}`).join('|');
+    // Alleen bij een echte padwijziging naar rechts springen: anders zou een
+    // toevallige re-render je eigen veeg naar de oudere stappen terugdraaien.
     if (key === lastTrailKey) return;
     lastTrailKey = key;
     await tick();
-    if (trailCrumbsEl) trailCrumbsEl.scrollLeft = trailCrumbsEl.scrollWidth;
+    scrollTrailToEnd(true);
   });
+  function scrollTrailToEnd(force) {
+    const el = trailCrumbsEl;
+    if (!el) return;
+    const overflowing = el.scrollWidth > el.clientWidth + 1;
+    if (!overflowing && !force) return;
+    el.scrollLeft = el.scrollWidth;
+    trailScrollLeft = el.scrollLeft;
+    const last = el.querySelector('.trail-crumb.last');
+    if (last && last.getBoundingClientRect().right > el.getBoundingClientRect().right + 1) {
+      // Vangnet voor randen/padding: schuif de laatste crumb zelf in beeld.
+      last.scrollIntoView({ inline: 'end', block: 'nearest' });
+    }
+  }
   function onTrailScroll() {
     trailScrollLeft = trailCrumbsEl ? trailCrumbsEl.scrollLeft : 0;
+  }
+  function onResize() {
+    scrollTrailToEnd(true);
   }
 
   onMount(async () => {
@@ -76,6 +96,7 @@
     // het pad). Onze eigen pushState/replaceState veroorzaakt geen hashchange,
     // dus dit kan niet met onszelf in de knoop raken.
     window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('resize', onResize);
   });
 
   // ---------------- Kruimelpad / locatie ----------------
