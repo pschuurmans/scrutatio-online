@@ -183,6 +183,55 @@ test('kruimelpad toont de nieuwste stap zonder vegen', async ({ page, viewport }
   expect(fits.fullyVisible, 'nieuwste crumb valt deels buiten beeld').toBe(true)
 })
 
+// Scherm aan houden (Screen Wake Lock): automatisch, geen knop. Headless
+// Chromium weigert de echte wake lock, dus we zetten een nep-API neer en
+// controleren dat de app hem bij het openen aanvraagt, vrijgeeft als de pagina
+// naar de achtergrond gaat en opnieuw aanvraagt bij terugkomst.
+test('scherm blijft automatisch aan, ook na een bezoek aan de achtergrond', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__wake = { requests: 0, released: 0 };
+    Object.defineProperty(navigator, 'wakeLock', {
+      configurable: true,
+      value: {
+        async request() {
+          window.__wake.requests += 1;
+          const listeners = [];
+          const sentinel = {
+            released: false,
+            addEventListener(name, fn) {
+              listeners.push([name, fn]);
+            },
+            release() {
+              sentinel.released = true;
+              window.__wake.released += 1;
+              for (const [name, fn] of listeners) if (name === 'release') fn();
+              return Promise.resolve();
+            },
+            // De browser laat de lock zelf los als de pagina verborgen raakt.
+            systemRelease() {
+              for (const [name, fn] of listeners) if (name === 'release') fn();
+            },
+          };
+          window.__sentinel = sentinel;
+          return sentinel;
+        },
+      },
+    });
+  })
+
+  await startReading(page)
+  // Geen knop meer, en de lock staat meteen aan.
+  await expect(page.locator('.wake-button')).toHaveCount(0)
+  expect(await page.evaluate(() => window.__wake.requests)).toBe(1)
+
+  // Terug in beeld: opnieuw aanvragen, want de browser heeft hem vrijgegeven.
+  await page.evaluate(() => {
+    window.__sentinel.systemRelease();
+    document.dispatchEvent(new Event('visibilitychange'));
+  })
+  expect(await page.evaluate(() => window.__wake.requests)).toBe(2)
+})
+
 // Deep link: het juiste hoofdstuk opent én het vers zelf wordt gemarkeerd en in
 // beeld gebracht (kruimelpad-logica zet de locatie in één keer neer).
 test('deep link markeert ook het vers zelf', async ({ page }) => {

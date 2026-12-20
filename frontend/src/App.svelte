@@ -4,6 +4,7 @@
   import { StatusBar, Style } from '@capacitor/status-bar';
   import { getBooks, getBook, getChapterData, getCrossRefsForChapter } from './lib/bibleData.js';
   import { MAX_TRAIL, makeEntry, pushEntry, truncateTo, displayItems, hashFor, parseHash } from './lib/navTrail.js';
+  import { createWakeLock, isWakeLockSupported } from './lib/wakeLock.js';
 
   let books = [];
   let selectedBook = null;
@@ -39,6 +40,12 @@
   let pickerBook = null;
   let pickerChapter = null;
   let pickerBookInfo = null;
+
+  // ----- Scherm aan houden tijdens het lezen -----
+  // Altijd aan, geen knop: als bij een videospeler blijft het scherm wakker
+  // zolang de app in het zicht is.
+  const wakeLockSupported = isWakeLockSupported();
+  const wakeLock = createWakeLock();
 
   $: overlayOpen = showSheet || showSessionPanel || showNavigationPicker;
   $: canGoBack = navStack.length > 1;
@@ -86,6 +93,9 @@
       // Alleen native platforms hebben de status bar plugin
     }
     await loadBooks();
+    // Scherm aan houden, meteen bij het openen (alleen als de browser de
+    // Screen Wake Lock API heeft).
+    if (wakeLockSupported) wakeLock.enable();
     const start = parseHash(window.location.hash);
     if (start) await goTo(start.bookId, start.chapter, start.verse, { trail: 'push', url: 'replace' });
     navReady = true;
