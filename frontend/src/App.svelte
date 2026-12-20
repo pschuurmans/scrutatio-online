@@ -763,6 +763,8 @@
     gap: 1rem;
     padding: 1rem;
     padding-top: 1.5rem;
+    /* Houd de onderste regel vrij van de systeemnavigatie (Android 15 edge-to-edge). */
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
     align-items: flex-start;
     overflow: hidden;
     height: 0;
@@ -943,7 +945,7 @@
 
   /* ============ Responsive ============ */
   @media (max-width: 1024px) {
-    .container { flex-direction: column; padding: 0; padding-top: 1rem; }
+    .container { flex-direction: column; padding: 0; padding-top: 1rem; padding-bottom: env(safe-area-inset-bottom, 0px); }
     .goto-button { display: flex; padding: 0.4rem 0.8rem; font-size: 0.9rem; }
     .sidebar, .chapter-nav { display: none; }
     .content { width: 100%; margin: 0 1rem; width: calc(100% - 2rem); padding: 1.25rem; }

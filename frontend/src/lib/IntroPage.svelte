@@ -3,7 +3,8 @@
 </script>
 
 <div class="intro-container">
-  <div class="intro-content">
+  <div class="intro-scroll">
+    <div class="intro-content">
     <div class="icon">
       <svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -33,7 +34,13 @@
       Vertaling: Willibrordvertaling (1975)<br>
       Kruisverwijzingen: Jeruzalem Bijbel (1966)
     </p>
+    </div>
+  </div>
 
+  <!-- De knop staat buiten het scrollende deel: op een telefoon met adresbalk of
+       met een grotere lettergrootte paste de intro niet op één scherm en viel de
+       knop onder de onderkant van het scherm. -->
+  <div class="intro-footer">
     <button class="start-button" on:click={onStart}>
       <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="10"></circle>
@@ -50,10 +57,27 @@
     flex: 1;
     min-height: 0;
     display: flex;
+    flex-direction: column;
+  }
+
+  /* Alleen de tekst scrolt; de knop eronder blijft staan. */
+  .intro-scroll {
+    flex: 1;
+    min-height: 0;
+    display: flex;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    padding: 2rem 1.5rem;
+    padding: 2rem 1.5rem 1rem;
     box-sizing: border-box;
+  }
+
+  .intro-footer {
+    flex-shrink: 0;
+    display: flex;
+    justify-content: center;
+    padding: 0.75rem 1.5rem calc(1rem + env(safe-area-inset-bottom, 0px));
+    background: var(--paper, #f5f5f5);
+    box-shadow: 0 -6px 14px rgba(44, 62, 80, 0.05);
   }
 
   .intro-content {
@@ -143,7 +167,6 @@
     gap: 0.75rem;
     transition: all 0.3s ease;
     box-shadow: 0 4px 15px rgba(52, 152, 219, 0.3);
-    margin: 1rem 0;
   }
 
   .start-button:hover {
@@ -167,8 +190,8 @@
 
   /* Small phones: tighten spacing so the intro stays compact */
   @media (max-width: 480px) {
-    .intro-container {
-      padding: 1.5rem 1.25rem;
+    .intro-scroll {
+      padding: 1.5rem 1.25rem 0.75rem;
     }
 
     .icon {
@@ -189,11 +212,12 @@
     }
   }
 
-  /* Short viewports (landscape / small phones): keep the CTA on screen */
-  @media (max-height: 620px) {
-    .intro-container {
+  /* Lage vensters (telefoon met adresbalk, liggend): inkorten zodat er minder
+     gescrold hoeft te worden. De knop zelf staat toch al vast onderaan. */
+  @media (max-height: 800px) {
+    .intro-scroll {
       padding-top: 1.25rem;
-      padding-bottom: 1.25rem;
+      padding-bottom: 0.5rem;
     }
 
     .icon {
@@ -217,8 +241,15 @@
       margin-bottom: 0.75rem;
     }
 
-    .start-button {
-      margin: 0.5rem 0;
+    .intro-footer {
+      padding-top: 0.5rem;
+    }
+  }
+
+  /* Heel lage vensters (telefoon liggend): het icoon kost onnodig hoogte. */
+  @media (max-height: 480px) {
+    .icon {
+      display: none;
     }
   }
 </style>
