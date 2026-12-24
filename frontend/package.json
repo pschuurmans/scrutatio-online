@@ -26,11 +26,11 @@
     "vitest": "^5.0.1"
   },
   "dependencies": {
-    "@capacitor/app": "^7.1.0",
-    "@capacitor/cli": "^7.4.4",
-    "@capacitor/core": "^7.4.4",
-    "@capacitor/ios": "^7.4.4",
-    "@capacitor/status-bar": "^7.0.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
+    "@capacitor/status-bar": "^9.0.2",
     "vite-plugin-pwa": "^2.0.0"
   }
 }
